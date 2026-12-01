@@ -168,6 +168,35 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         .flatMapLatest { a -> repo.observeCarryoverOutgoingExists(null, a.year, a.monthValue) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT), false)
 
+    /**
+     * 上个月还剩多少没花完、而且**还没转走**。
+     *
+     * 月初最该做的事是"把上月剩下的收进来"，而不是"把本月整笔预算转出去"——
+     * 所以这个数字用来在预算页给出「11 月剩余 ¥X，转入本月」的入口。
+     * 上月已经转出过的话返回 0（本月 carryoverIn 里已经算进去了，不用再提示）。
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val lastMonthSurplus: StateFlow<Long> = _anchor.flatMapLatest { a ->
+        val (py, pm) = Dates.shiftMonth(a.year, a.monthValue, -1)
+        val range = Dates.monthRange(py, pm)
+        combine(
+            repo.observeBudgets(),
+            repo.observeCarryoverIncoming(null, py, pm),
+            repo.observeTotal(TxKind.EXPENSE, range.first, range.last + 1),
+            repo.observeCarryoverOutgoingExists(null, py, pm)
+        ) { budgets, carriedIn, spent, carriedOut ->
+            if (carriedOut) return@combine 0L
+            val budget = budgets.firstOrNull { it.categoryId == null }?.amountCents ?: 0L
+            val surplus = budget + carriedIn - spent
+            if (surplus > 0L) surplus else 0L
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT), 0L)
+
+    /** 上个月的年份/月份，给「转入本月」用 */
+    val previousMonth: StateFlow<Pair<Int, Int>> = _anchor
+        .map { a -> Dates.shiftMonth(a.year, a.monthValue, -1) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT), 0 to 0)
+
     @OptIn(ExperimentalCoroutinesApi::class)
     val expenseByCategory: StateFlow<List<CategorySum>> = periodRange
         .flatMapLatest { r -> repo.observeSumByCategory(TxKind.EXPENSE, r.first, r.last + 1) }

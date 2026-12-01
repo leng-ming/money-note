@@ -91,6 +91,8 @@ fun BudgetScreen(
     val categories by vm.allCategories.collectAsState()
     val carryoverIn by vm.carryoverIn.collectAsState()
     val carryoverDone by vm.carryoverDone.collectAsState()
+    val lastMonthSurplus by vm.lastMonthSurplus.collectAsState()
+    val previousMonth by vm.previousMonth.collectAsState()
     val scope = rememberCoroutineScope()
 
     val totalBudget = budgets.firstOrNull { it.categoryId == null }
@@ -147,12 +149,20 @@ fun BudgetScreen(
                 spent = expense,
                 carryoverIn = carryoverIn,
                 carryoverDone = carryoverDone,
+                lastMonthSurplus = lastMonthSurplus,
+                previousMonth = previousMonth,
                 year = year,
                 month = month,
                 onEdit = {
                     editingCategoryId = null
                     editingExisting = totalBudget != null
                     showEditor = true
+                },
+                onCarryInLastMonth = {
+                    val (py, pm) = previousMonth
+                    scope.launch {
+                        vm.repo.carryOverBudget(null, py, pm, lastMonthSurplus)
+                    }
                 },
                 onCarryOver = {
                     val b = totalBudget
@@ -250,9 +260,12 @@ private fun TotalBudgetCard(
     spent: Long,
     carryoverIn: Long,
     carryoverDone: Boolean,
+    lastMonthSurplus: Long,
+    previousMonth: Pair<Int, Int>,
     year: Int,
     month: Int,
     onEdit: () -> Unit,
+    onCarryInLastMonth: () -> Unit,
     onCarryOver: () -> Unit,
     onUndoCarryOver: () -> Unit
 ) {
@@ -320,6 +333,37 @@ private fun TotalBudgetCard(
 
             // ---------- 转结 ----------
             Spacer(Modifier.height(12.dp))
+
+            // ① 上月还有没转走的剩余 —— 月初最该做的其实是这个，所以排在最上面。
+            //    以前这里只有「把本月剩余转到下月」，于是 12 月 1 号会怂恿用户
+            //    把一整个月还没动过的预算整笔挪走：既没意义，又特别容易误触。
+            if (lastMonthSurplus > 0L) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(BrandGreen.copy(alpha = 0.14f))
+                        .clickable(onClick = onCarryInLastMonth)
+                        .padding(horizontal = 12.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "把 ${previousMonth.second} 月剩下的 ¥" +
+                            Money.format(lastMonthSurplus) + " 转入本月",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = BrandGreen,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        "转入 →",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = BrandGreen
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+
             when {
                 carryoverDone -> {
                     Row(
@@ -336,6 +380,15 @@ private fun TotalBudgetCard(
                             Text("撤销", color = TextSecondary)
                         }
                     }
+                }
+
+                // 一分钱都还没花就想把整月预算转走，多半是月初手滑 —— 不提供这个入口
+                spent == 0L -> {
+                    Text(
+                        "本月还没开始花，月底再来转结剩下的",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TextSecondary
+                    )
                 }
 
                 remaining <= 0L -> {
